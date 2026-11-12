@@ -13,10 +13,11 @@ def case_cholesky_partial_pivot():
     return low_rank.cholesky_partial_pivot
 
 
-def case_cholesky_partial_pivot_random():
+@testing.parametrize("seed", [1, 2, 3])
+def case_cholesky_partial_pivot_random(seed):
     def cholesky(mat_el, *, nrows, rank):
         chol = low_rank.cholesky_partial_pivot_random(mat_el, nrows=nrows, rank=rank)
-        return lambda *params: chol(prng.prng_key(0), *params)
+        return lambda *params: chol(prng.prng_key(seed), *params)
 
     return cholesky
 
@@ -31,7 +32,7 @@ def test_full_rank_cholesky_reconstructs_matrix(cholesky, n):
 
     approximation, _info = cholesky(lambda i, j: cov[i, j], nrows=n, rank=n)()
 
-    tol = np.finfo_eps(approximation.dtype)
+    tol = 10 * np.finfo_eps(approximation.dtype)
     assert np.allclose(approximation @ approximation.T, cov, atol=tol, rtol=tol)
 
 
@@ -85,3 +86,27 @@ def test_pivoting_improves_the_estimate(n, rank):
     error_nopivot = linalg.matrix_norm(cov - nopivot @ nopivot.T, which="fro")
     error_pivot = linalg.matrix_norm(cov - pivot @ pivot.T, which="fro")
     assert error_pivot < error_nopivot
+
+
+@testing.parametrize("seed", [1, 2, 3])
+@testing.parametrize("block_size", [1, 2])
+@testing.parametrize("dtype", [float, complex])
+def test_random_pivoting_reconstructs_low_rank_matrices(seed, block_size, dtype):
+    # The rank exceeds that of the matrix, so the last pivot blocks are singular
+    n, rank_matrix = 8, 4
+    key_mat, key_chol = prng.split(prng.prng_key(seed))
+    cov_eig = np.concatenate(
+        [1.0 + np.arange(rank_matrix), np.zeros((n - rank_matrix,))]
+    )
+    cov = test_util.hermitian_matrix_from_eigenvalues(cov_eig, key_mat, dtype=dtype)
+
+    cholesky = low_rank.cholesky_partial_pivot_random(
+        lambda i, j: cov[i, j], nrows=n, rank=n, block_size=block_size
+    )
+    approximation, info = cholesky(key_chol)
+
+    assert info["success"]
+    assert len(set(info["pivots"][:rank_matrix].tolist())) == rank_matrix
+    tol = 10 * np.finfo_eps(approximation.real.dtype)
+    received = approximation @ approximation.T.conj()
+    assert np.allclose(received, cov, atol=tol, rtol=tol)

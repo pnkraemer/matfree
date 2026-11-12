@@ -191,8 +191,6 @@ def cholesky_partial_pivot_random(
     nrows: int,
     rank: int,
     block_size: int = 1,
-    atol: float = 0.0,
-    rtol: float = 0.0,
     regularization: float | None = None,
 ) -> Callable:
     r"""Compute a partial Cholesky factorisation with random pivoting (RPCholesky).
@@ -205,15 +203,17 @@ def cholesky_partial_pivot_random(
     `block_size` distinct pivots and factors the corresponding block
     (block RPCholesky); `rank` must be a multiple of `block_size`.
 
-    The factorisation stops after `rank` columns, or earlier once the trace of
-    the residual drops below `atol` or below `rtol` times the trace of $K$.
-    Columns beyond the computed rank are zero, so the result can be passed to
-    [preconditioner][matfree.low_rank.preconditioner].
-
-    Each pivot block $C$ is factored as $C + r \, \mathrm{tr}(C) I$, which keeps
-    the factorisation stable when the block is (numerically) singular; by
-    default, $r$ is the machine precision for `block_size > 1` and zero for
-    `block_size = 1` (a single pivot is positive by construction).
+    Each pivot block $C$ is factored as $C + 2 r \, b \, \max_i K_{ii} I$, where
+    $b$ is `block_size` and $r$ is `regularization` (default: the machine
+    precision), as in the reference implementation of block RPCholesky.
+    This shift is about as large as the rounding errors in $C$ and
+    keeps the factorisation stable once the residual is numerically singular,
+    for example, when `rank` exceeds the numerical rank of $K$. Pivot blocks
+    that are still not positive definite are skipped: their columns of $L$
+    remain zero, and `"success"` is false. Without the shift
+    (`regularization=0.0`), this happens frequently for numerically low-rank
+    matrices; if it happens with the default, consider increasing
+    `regularization`.
 
     The function `mat_el(i, j, *params)` must return elements of a
     **positive semi-definite** (Hermitian) matrix.
@@ -223,10 +223,8 @@ def cholesky_partial_pivot_random(
     cholesky
         A function `cholesky(key, *params)` that returns `L` of shape
         `(nrows, rank)` with $K \approx L L^*$, and a dict with
-        `"success"` (whether every pivot block was positive definite),
-        `"rank"` (the number of computed columns),
-        `"pivots"` (the pivot indices; `-1` beyond `"rank"`),
-        `"trace_residual"` and `"trace"`.
+        `"success"` (whether no pivot block was skipped) and
+        `"pivots"` (the pivot indices; `-1` for skipped blocks).
     """
     if rank > nrows:
         msg = f"Rank exceeds nrows: {rank} >= {nrows}."
@@ -246,62 +244,43 @@ def cholesky_partial_pivot_random(
 
         rows = func.vmap(func.vmap(element, in_axes=(None, 0)), in_axes=(0, None))
         diagonal = func.vmap(element)(idx, idx).real
-        trace = np.sum(diagonal)
         dtype = np.dtype(element(0, 0))
-        if regularization is None:
-            shift = np.finfo_eps(diagonal.dtype) if block_size > 1 else 0.0
-        else:
-            shift = regularization
+        eps = np.finfo_eps(diagonal.dtype)
+        r = eps if regularization is None else regularization
+        shift = 2 * r * block_size * np.array_max(diagonal)
 
-        def cond(carry):
-            counter, _R, _pivots, residual, success, _key = carry
-            trace_residual = np.sum(residual)
-            tolerance = np.elementwise_max(atol, rtol * trace)
-            return np.logical_and(
-                np.logical_and(success, trace_residual > tolerance), counter < rank
-            )
-
-        def body(carry):
-            counter, R, pivots, residual, success, key = carry
+        def body(i, carry):
+            R, pivots, residual, success, key = carry
 
             # Sample distinct pivots proportionally to the residual diagonal
             key, subkey = prng.split(key)
             probs = residual / np.sum(residual)
             S = prng.choice(subkey, nrows, shape=(block_size,), p=probs, replace=False)
 
-            # Residual rows at the pivots and the (regularised) pivot block.
+            # Residual rows at the pivots and the (shifted) pivot block.
             # R stores the rows of L^*, so K ~ R^* R.
             G = rows(S, idx) - R[:, S].T.conj() @ R
-            C = G[:, S]
-            C = C + shift * linalg.trace(C).real * np.eye(block_size, dtype=dtype)
+            C = G[:, S] + shift * np.eye(block_size, dtype=dtype)
             chol_C = linalg.cholesky(C)
-            ok = np.logical_not(np.any(np.isnan(chol_C)))
+            ok = np.all(linalg.diagonal(chol_C).real > 0.0)
 
             # New rows of L^*, and update of the residual diagonal
-            G_solved = linalg.solve_triangular(chol_C, G, lower=True)
-            update = counter + np.arange(block_size)
-            R = np.where(ok, R.at[update].set(G_solved), R)
-            residual_new = residual - np.sum(linalg.abs2(G_solved), axis=0)
+            # (unless the pivot block is not positive definite)
+            G = linalg.solve_triangular(chol_C, G, lower=True)
+            update = i * block_size + np.arange(block_size)
+            R = np.where(ok, R.at[update].set(G), R)
+            pivots = np.where(ok, pivots.at[update].set(S), pivots)
+            residual_new = residual - np.sum(linalg.abs2(G), axis=0)
             residual_new = np.elementwise_max(residual_new, 0.0)
             residual = np.where(ok, residual_new, residual)
-            pivots = np.where(ok, pivots.at[update].set(S), pivots)
-            counter = np.where(ok, counter + block_size, counter)
-            return counter, R, pivots, residual, np.logical_and(success, ok), key
+            return R, pivots, residual, np.logical_and(success, ok), key
 
         R = np.zeros((rank, nrows), dtype=dtype)
         pivots = -np.ones((rank,), dtype=idx.dtype)
-        init = (np.asarray(0), R, pivots, diagonal, np.asarray(True), key)
-        counter, R, pivots, residual, success, _ = control_flow.while_loop(
-            cond, body, init
-        )
-        info = {
-            "success": success,
-            "rank": counter,
-            "pivots": pivots,
-            "trace_residual": np.sum(residual),
-            "trace": trace,
-        }
-        return R.T.conj(), info
+        init = (R, pivots, diagonal, np.asarray(True), key)
+        num_blocks = rank // block_size
+        R, pivots, _, success, _ = control_flow.fori_loop(0, num_blocks, body, init)
+        return R.T.conj(), {"success": success, "pivots": pivots}
 
     return cholesky
 
