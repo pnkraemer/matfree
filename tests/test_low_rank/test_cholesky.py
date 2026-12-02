@@ -91,8 +91,13 @@ def test_pivoting_improves_the_estimate(n, rank):
 @testing.parametrize("seed", [1, 2, 3])
 @testing.parametrize("block_size", [1, 2])
 @testing.parametrize("dtype", [float, complex])
-def test_random_pivoting_reconstructs_low_rank_matrices(seed, block_size, dtype):
-    # The rank exceeds that of the matrix, so the last pivot blocks are singular
+def test_random_pivoting_is_stable_beyond_the_numerical_rank(seed, block_size, dtype):
+    """Factor a rank-4 matrix with rank 8.
+
+    The later pivot blocks are numerically singular, and the default
+    regularisation must keep the factorisation stable for all block sizes
+    and for complex matrices.
+    """
     n, rank_matrix = 8, 4
     key_mat, key_chol = prng.split(prng.prng_key(seed))
     cov_eig = np.concatenate(
@@ -107,6 +112,5 @@ def test_random_pivoting_reconstructs_low_rank_matrices(seed, block_size, dtype)
 
     assert info["success"]
     assert len(set(info["pivots"][:rank_matrix].tolist())) == rank_matrix
-    tol = 10 * np.finfo_eps(approximation.real.dtype)
     received = approximation @ approximation.T.conj()
-    assert np.allclose(received, cov, atol=tol, rtol=tol)
+    test_util.assert_allclose(received, cov)

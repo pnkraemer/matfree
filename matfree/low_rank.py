@@ -199,32 +199,35 @@ def cholesky_partial_pivot_random(
     residual $K - L L^*$, so only the diagonal and `rank` rows of $K$ are
     evaluated (Chen, Epperly, Tropp, Webber, "Randomly pivoted Cholesky:
     Practical approximation of a kernel matrix with few entry evaluations",
-    Comm. Pure Appl. Math., 2025). With `block_size > 1`, each round samples
-    `block_size` distinct pivots and factors the corresponding block
-    (block RPCholesky); `rank` must be a multiple of `block_size`.
+    Comm. Pure Appl. Math., 2025).
 
-    Each pivot block $C$ is factored as $C + 2 r \, b \, \max_i K_{ii} I$, where
-    $b$ is `block_size` and $r$ is `regularization` (default: the machine
-    precision), as in the reference implementation of block RPCholesky.
-    This shift is about as large as the rounding errors in $C$ and
-    keeps the factorisation stable once the residual is numerically singular,
-    for example, when `rank` exceeds the numerical rank of $K$. Pivot blocks
-    that are still not positive definite are skipped: their columns of $L$
-    remain zero, and `"success"` is false. Without the shift
-    (`regularization=0.0`), this happens frequently for numerically low-rank
-    matrices; if it happens with the default, consider increasing
-    `regularization`.
-
-    The function `mat_el(i, j, *params)` must return elements of a
-    **positive semi-definite** (Hermitian) matrix.
+    Parameters
+    ----------
+    mat_el
+        A function `mat_el(i, j, *params)` that returns the elements of a
+        **positive semi-definite** (Hermitian) matrix $K$.
+    nrows
+        The number of rows of $K$.
+    rank
+        The number of columns of the factor $L$. Must be a multiple of
+        `block_size`.
+    block_size
+        The number of pivots sampled per iteration (block RPCholesky).
+    regularization
+        Each pivot block $C$ is factored as $C + 2 r b \max_i K_{ii} I$, with
+        $r$ = `regularization` and $b$ the block size. The default (machine
+        precision) keeps the factorisation stable once `rank` exceeds the
+        numerical rank of $K$. Use `0.0` to disable the shift; increase it if
+        `info["success"]` is false.
 
     Returns
     -------
     cholesky
         A function `cholesky(key, *params)` that returns `L` of shape
-        `(nrows, rank)` with $K \approx L L^*$, and a dict with
-        `"success"` (whether no pivot block was skipped) and
-        `"pivots"` (the pivot indices; `-1` for skipped blocks).
+        `(nrows, rank)` with $K \approx L L^*$, and a dict with `"success"`
+        (false if a pivot block was not positive definite; its columns of `L`
+        are then zero) and `"pivots"` (the pivot indices; `-1` for skipped
+        blocks).
     """
     if rank > nrows:
         msg = f"Rank exceeds nrows: {rank} >= {nrows}."
@@ -232,6 +235,9 @@ def cholesky_partial_pivot_random(
     if rank < 1:
         msg = f"Rank must be positive, but {rank} < {1}."
         raise ValueError(msg)
+    # All iterations factor a block of the same (static) shape, so they share
+    # one compiled loop body. A smaller last block would need a second,
+    # differently shaped step to be traced and compiled after the loop.
     if rank % block_size != 0:
         msg = f"Rank must be a multiple of block_size, but {rank} % {block_size} != 0."
         raise ValueError(msg)
