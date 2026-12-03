@@ -16,7 +16,9 @@ def case_cholesky_partial_pivot():
 @testing.parametrize("seed", [1, 2, 3])
 def case_cholesky_partial_pivot_random(seed):
     def cholesky(mat_el, *, nrows, rank):
-        chol = low_rank.cholesky_partial_pivot_random(mat_el, nrows=nrows, rank=rank)
+        chol = low_rank.cholesky_partial_pivot_random(
+            mat_el, nrows=nrows, blocks=rank, block_size=1
+        )
         return lambda *params: chol(prng.prng_key(seed), *params)
 
     return cholesky
@@ -106,7 +108,7 @@ def test_random_pivoting_is_stable_beyond_the_numerical_rank(seed, block_size, d
     cov = test_util.hermitian_matrix_from_eigenvalues(cov_eig, key_mat, dtype=dtype)
 
     cholesky = low_rank.cholesky_partial_pivot_random(
-        lambda i, j: cov[i, j], nrows=n, rank=n, block_size=block_size
+        lambda i, j: cov[i, j], nrows=n, blocks=n // block_size, block_size=block_size
     )
     approximation, info = cholesky(key_chol)
 
