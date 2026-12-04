@@ -7,7 +7,6 @@ from matfree.backend import func, linalg, np, prng, testing
 def test_xnystrace_kwargs_customizable():
     """Assert that the XNysTrace method supports customizable kwargs."""
     n = 10
-    num_samples = 5
     key_mat, key = prng.split(prng.prng_key(1), 2)
     A = prng.normal(key_mat, shape=(n, n))
     A = A @ A.T.conj() + np.eye(n) * 1e-6
@@ -15,28 +14,20 @@ def test_xnystrace_kwargs_customizable():
     def matvec(v, A):
         return A @ v
 
+    sampler = stochtrace.sampler_normal(np.ones(n), num=5)
+
+    def estimate_with(**kwargs):
+        integrand = stochtrace.leave_one_out_xnystrace(**kwargs)
+        estimate = stochtrace.estimator_leave_one_out(integrand, sampler)
+        return estimate(matvec, key, A)
+
     nystrom_eigh = stochtrace.nystrom_eigh()
-    nystrom_shifted_cholesky = stochtrace.nystrom_shifted_cholesky(shift=1e-2)
-    qr_r = linalg.qr_r
+    nystrom_shifted = stochtrace.nystrom_shifted_cholesky(shift=1e-2)
 
-    make_integrand = stochtrace.leave_one_out_xnystrace
-    integrand = make_integrand()
-    integrand_eigh = make_integrand(nystrom=nystrom_eigh)
-    integrand_shifted_cholesky = make_integrand(nystrom=nystrom_shifted_cholesky)
-    integrand_qr_r = make_integrand(qr_r=qr_r)
-
-    sampler = stochtrace.sampler_normal(np.ones(n), num=num_samples)
-
-    make_estimator = stochtrace.estimator_leave_one_out
-    est = make_estimator(integrand, sampler)
-    est_eigh = make_estimator(integrand_eigh, sampler)
-    est_shifted_cholesky = make_estimator(integrand_shifted_cholesky, sampler)
-    est_qr_r = make_estimator(integrand_qr_r, sampler)
-
-    est_default = est(matvec, key, A)
-    assert est_eigh(matvec, key, A) == est_default
-    assert est_qr_r(matvec, key, A) == est_default
-    assert est_shifted_cholesky(matvec, key, A) != est_default
+    est_default = estimate_with()
+    assert estimate_with(nystrom=nystrom_eigh) == est_default
+    assert estimate_with(qr_r=linalg.qr_r) == est_default
+    assert estimate_with(nystrom=nystrom_shifted) != est_default
 
 
 @testing.parametrize("n", [10, 20])
