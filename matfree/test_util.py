@@ -85,4 +85,4 @@ def assert_allclose(a, b, /, atol=None, rtol=None):
 
     rtol = rtol if rtol is not None else tol
     atol = atol if atol is not None else tol
-    assert np.allclose(a, b, atol=atol, rtol=atol)
+    assert np.allclose(a, b, atol=atol, rtol=rtol)
