@@ -1,6 +1,6 @@
 """Low-rank approximations (like partial Cholesky decompositions) of matrices."""
 
-from matfree.backend import control_flow, func, linalg, np
+from matfree.backend import control_flow, func, linalg, np, prng
 from matfree.backend.typing import Array, Callable
 
 
@@ -11,10 +11,11 @@ def preconditioner(cholesky: Callable, /) -> Callable:
     ----------
     cholesky
         (Partial) Cholesky decomposition.
-        Usually, the result of either
-        [cholesky_partial][matfree.low_rank.cholesky_partial]
+        Usually, the result of
+        [cholesky_partial][matfree.low_rank.cholesky_partial],
+        [cholesky_partial_pivot][matfree.low_rank.cholesky_partial_pivot],
         or
-        [cholesky_partial_pivot][matfree.low_rank.cholesky_partial_pivot].
+        [cholesky_partial_pivot_random][matfree.low_rank.cholesky_partial_pivot_random].
 
 
     Returns
@@ -181,6 +182,107 @@ def _cholesky_partial_pivot_body(fn: Callable, n: int, *args):
         return L, P, P_matrix, success
 
     return body
+
+
+def cholesky_partial_pivot_random(
+    mat_el: Callable,
+    /,
+    *,
+    nrows: int,
+    blocks: int,
+    block_size: int = 1,
+    regularization: float | None = None,
+) -> Callable:
+    r"""Compute a partial Cholesky factorisation with random pivoting (RPCholesky).
+
+    Pivots are sampled with probabilities proportional to the diagonal of the
+    residual $K - L L^*$, so only the diagonal and `blocks * block_size` rows
+    of $K$ are evaluated (Chen, Epperly, Tropp, Webber, "Randomly pivoted
+    Cholesky: Practical approximation of a kernel matrix with few entry
+    evaluations", Comm. Pure Appl. Math., 2025).
+
+    Parameters
+    ----------
+    mat_el
+        A function `mat_el(i, j, *params)` that returns the elements of a
+        **positive semi-definite** (Hermitian) matrix $K$.
+    nrows
+        The number of rows of $K$.
+    blocks
+        The number of iterations. Each samples `block_size` pivots, so $L$ has
+        `blocks * block_size` columns.
+    block_size
+        The number of pivots sampled per iteration (block RPCholesky).
+    regularization
+        Each pivot block $C$ is factored as $C + 2 r b \max_i K_{ii} I$, with
+        $r$ = `regularization` and $b$ the block size. The default (machine
+        precision) keeps the factorisation stable once the number of columns
+        of $L$ exceeds the numerical rank of $K$. Use `0.0` to disable the
+        shift; increase it if `info["success"]` is false.
+
+    Returns
+    -------
+    cholesky
+        A function `cholesky(key, *params)` that returns `L` of shape
+        `(nrows, blocks * block_size)` with $K \approx L L^*$, and a dict
+        with `"success"` (false if a pivot block was not positive definite;
+        its columns of `L` are then zero) and `"pivots"` (the pivot indices;
+        `-1` for skipped blocks).
+    """
+    if blocks < 1:
+        msg = f"Blocks must be positive, but {blocks} < {1}."
+        raise ValueError(msg)
+    rank = blocks * block_size
+    if rank > nrows:
+        msg = f"Rank exceeds nrows: {blocks} * {block_size} > {nrows}."
+        raise ValueError(msg)
+
+    def cholesky(key, *params):
+        idx = np.arange(nrows)
+
+        def element(i, j):
+            return mat_el(i, j, *params)
+
+        rows = func.vmap(func.vmap(element, in_axes=(None, 0)), in_axes=(0, None))
+        diagonal = func.vmap(element)(idx, idx).real
+        dtype = np.dtype(element(0, 0))
+        eps = np.finfo_eps(diagonal.dtype)
+        r = eps if regularization is None else regularization
+        shift = 2 * r * block_size * np.array_max(diagonal)
+
+        def body(i, carry):
+            R, pivots, residual, success, key = carry
+
+            # Sample distinct pivots proportionally to the residual diagonal
+            key, subkey = prng.split(key)
+            probs = residual / np.sum(residual)
+            S = prng.choice(subkey, nrows, shape=(block_size,), p=probs, replace=False)
+
+            # Residual rows at the pivots and the (shifted) pivot block.
+            # R stores the rows of L^*, so K ~ R^* R.
+            G = rows(S, idx) - R[:, S].T.conj() @ R
+            C = G[:, S] + shift * np.eye(block_size, dtype=dtype)
+            chol_C = linalg.cholesky(C)
+            ok = np.all(linalg.diagonal(chol_C).real > 0.0)
+
+            # New rows of L^*, and update of the residual diagonal
+            # (unless the pivot block is not positive definite)
+            G = linalg.solve_triangular(chol_C, G, lower=True)
+            update = i * block_size + np.arange(block_size)
+            R = np.where(ok, R.at[update].set(G), R)
+            pivots = np.where(ok, pivots.at[update].set(S), pivots)
+            residual_new = residual - np.sum(linalg.abs2(G), axis=0)
+            residual_new = np.elementwise_max(residual_new, 0.0)
+            residual = np.where(ok, residual_new, residual)
+            return R, pivots, residual, np.logical_and(success, ok), key
+
+        R = np.zeros((rank, nrows), dtype=dtype)
+        pivots = -np.ones((rank,), dtype=idx.dtype)
+        init = (R, pivots, diagonal, np.asarray(True), key)
+        R, pivots, _, success, _ = control_flow.fori_loop(0, blocks, body, init)
+        return R.T.conj(), {"success": success, "pivots": pivots}
+
+    return cholesky
 
 
 def _swap_cols(arr, i, j):
