@@ -131,7 +131,7 @@ def test_nystrom_interpolatory_property(nystrom, dtype, n, rank, num_samples):
 
 
 @testing.parametrize("dtype", [float, complex])
-@testing.parametrize("n, rank, num_samples", [(10, 10, 4), (20, 5, 8)])
+@testing.parametrize("n, rank, num_samples", [(10, 10, 4), (20, 5, 12)])
 def test_nystrom_right_mul_invariance(nystrom, dtype, n, rank, num_samples):
     """Assert Nystrom approximation is invariant under right multiplication."""
     key = prng.prng_key(2)
