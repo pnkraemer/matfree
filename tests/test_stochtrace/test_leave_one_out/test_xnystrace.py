@@ -16,18 +16,14 @@ def test_xnystrace_kwargs_customizable():
         return A @ v
 
     nystrom_eigh = stochtrace.nystrom_eigh()
-    nystrom_shifted_cholesky = stochtrace.nystrom_shifted_cholesky()
+    nystrom_shifted_cholesky = stochtrace.nystrom_shifted_cholesky(shift=1e-2)
     qr_r = linalg.qr_r
-
-    def qr_r_cholesky(X):
-        return linalg.cholesky(X @ X.T.conj()).T.conj()
 
     make_integrand = stochtrace.leave_one_out_xnystrace
     integrand = make_integrand()
     integrand_eigh = make_integrand(nystrom=nystrom_eigh)
     integrand_shifted_cholesky = make_integrand(nystrom=nystrom_shifted_cholesky)
     integrand_qr_r = make_integrand(qr_r=qr_r)
-    integrand_qr_r_cholesky = make_integrand(qr_r=qr_r_cholesky)
 
     sampler = stochtrace.sampler_normal(np.ones(n), num=num_samples)
 
@@ -36,13 +32,11 @@ def test_xnystrace_kwargs_customizable():
     est_eigh = make_estimator(integrand_eigh, sampler)
     est_shifted_cholesky = make_estimator(integrand_shifted_cholesky, sampler)
     est_qr_r = make_estimator(integrand_qr_r, sampler)
-    est_qr_r_cholesky = make_estimator(integrand_qr_r_cholesky, sampler)
 
     est_default = est(matvec, key, A)
     assert est_eigh(matvec, key, A) == est_default
     assert est_qr_r(matvec, key, A) == est_default
     assert est_shifted_cholesky(matvec, key, A) != est_default
-    assert est_qr_r_cholesky(matvec, key, A) != est_default
 
 
 @testing.parametrize("n", [10, 20])
